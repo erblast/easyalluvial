@@ -169,3 +169,55 @@ test_that("manip_bin_numerics_warning",{
                    y = c(1,2,3,4,5,6,7))
   expect_warning(manip_bin_numerics(df))
 })
+
+test_that("manip_bin_numerics_Inf", {
+
+  suppressWarnings({
+    x <- manip_bin_numerics(c(Inf, 1, 2, 3))
+  })
+  expect_true(is.factor(x))
+  expect_identical(as.character(x[1]), "Inf")
+  expect_identical(levels(x), c("LL", "ML", "M", "MH", "HH", "Inf"))
+
+  v <- seq_len(10)
+  x_both <- manip_bin_numerics(c(-Inf, v, Inf, NA))
+  expect_true(is.factor(x_both))
+  expect_identical(as.character(x_both[1]), "-Inf")
+  expect_identical(as.character(x_both[length(x_both) - 1]), "Inf")
+  expect_identical(as.character(x_both[length(x_both)]), "NA")
+  expect_identical(levels(x_both), c("-Inf", "LL", "ML", "M", "MH", "HH", "Inf", "NA"))
+
+  test_bin_labels <- function(bin_label) {
+    x <- manip_bin_numerics(c(-Inf, v, Inf, NA), bin_labels = bin_label)
+    expect_true("-Inf" %in% levels(x))
+    expect_true("Inf" %in% levels(x))
+    expect_true("NA" %in% levels(x))
+    expect_identical(as.character(x[1]), "-Inf")
+    expect_identical(as.character(x[length(x) - 1]), "Inf")
+    expect_identical(as.character(x[length(x)]), "NA")
+    y <- manip_bin_numerics(v, bin_labels = bin_label)
+    expect_true(all(levels(y) %in% levels(x)))
+    expect_false(all(levels(x) %in% levels(y)))
+  }
+
+  test_bin_labels("median")
+  test_bin_labels("mean")
+  test_bin_labels("min_max")
+  test_bin_labels("cuts")
+
+  df <- tibble(
+    a = c(-Inf, v, Inf),
+    b = c(Inf, v, NA),
+    c = letters[seq_len(12)]
+  )
+  df_binned <- manip_bin_numerics(df)
+  expect_true(is.factor(df_binned$a))
+  expect_true(is.factor(df_binned$b))
+  expect_true(is.character(df_binned$c))
+  expect_true("-Inf" %in% levels(df_binned$a))
+  expect_true("Inf" %in% levels(df_binned$a))
+  expect_true("Inf" %in% levels(df_binned$b))
+  expect_true("NA" %in% levels(df_binned$b))
+
+  expect_identical(manip_bin_numerics(c(Inf, 1, 1)), c(Inf, 1, 1))
+})
