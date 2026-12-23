@@ -97,7 +97,10 @@ manip_bin_numerics = function(x
 
   numerics = df %>%
     select_if( is.numeric ) %>%
-    select_if( function(x) var(x, na.rm = T) > 0 ) %>%  ##boxplotstats produces NA if var == 0
+    select_if( function(x) {
+      x_fin = x[is.finite(x)]
+      length(x_fin) > 1 && var(x_fin) > 0
+    } ) %>%  ##boxplotstats produces NA if var == 0
     names()
   
   characters = df %>%
@@ -107,7 +110,11 @@ manip_bin_numerics = function(x
   columns = names(df)
 
   if( is_empty(numerics) ){
-    return( df )
+    if( input_vector ){
+      return( df$x )
+    }else{
+      return( df )
+    }
   }
   
   if( length(bin_labels) != bins[1] & ! bin_labels[1] %in% c('median', 'cuts', 'mean', 'min_max') ){
@@ -116,13 +123,22 @@ manip_bin_numerics = function(x
   
   # we need to assign an ID to restore the correct order at the end
   df = mutate(df, easyalluvialid = row_number() ) 
+
+  # mask Inf/-Inf as NA so recipes, boxplot.stats, and cut operate on finite values
+  df_rec = df
+  for(num in numerics){
+    inf_idx = is.infinite(df_rec[[num]])
+    if(any(inf_idx)){
+      df_rec[[num]][inf_idx] = NA_real_
+    }
+  }
   
   suppressWarnings({
     
     # recipes 0.1.6 uses old unnest()/nest() API which throws warnings
     requireNamespace('recipes')
     
-    rec = recipe(df) %>%
+    rec = recipe(df_rec) %>%
       update_role( easyalluvialid, new_role = 'id variable') 
 
     if( center ) rec = rec %>%
@@ -142,7 +158,7 @@ manip_bin_numerics = function(x
       return(x)
     }
   
-    data_new <- bake(rec, df ) %>%
+    data_new <- bake(rec, df_rec ) %>%
       mutate_at( vars(numerics), function(x) ifelse( x > max(boxplot.stats(x)$stats)
                                                      , max(boxplot.stats(x)$stats)
                                                      , x)
@@ -192,50 +208,85 @@ manip_bin_numerics = function(x
     
   }
   
+  restore_inf_levels = function(data_new, df_old, numerics){
+    for(num in numerics){
+      orig = df_old[[num]]
+      is_neg_inf = !is.na(orig) & orig == -Inf
+      is_pos_inf = !is.na(orig) & orig == Inf
+
+      if(any(is_neg_inf)){
+        data_new[[num]] = forcats::fct_expand(data_new[[num]], '-Inf') %>%
+          forcats::fct_relevel('-Inf')
+        data_new[[num]][is_neg_inf] = '-Inf'
+      }
+
+      if(any(is_pos_inf)){
+        data_new[[num]] = forcats::fct_expand(data_new[[num]], 'Inf')
+        data_new[[num]][is_pos_inf] = 'Inf'
+      }
+    }
+    return(data_new)
+  }
+
   if( length(bin_labels) == bins[1] ){
     
     data_new = data_new %>%
-      mutate_at( vars(numerics),  rename_levels) 
+      mutate_at( vars(numerics),  rename_levels) %>%
+      restore_inf_levels(df_old = df, numerics = numerics)
     
-  }else if( bin_labels == 'median'){
-    data_new = data_new  %>%
-      summary_as_label(df_old = df, fun = median) 
-  }else if( bin_labels == 'mean'){
-    data_new = summary_as_label(data_new, df_old = df, fun = mean)
-  }else if( bin_labels == 'min_max'){
-    df_min = summary_as_label(data_new, df_old = df, fun = min)
-    df_max = summary_as_label(data_new, df_old = df, fun = max)
-    
-    join_by = names(df_min)[! names(df_min) %in% numerics ]
-    join_by = c(join_by, 'easyalluvialid')
-    join_by = unique(join_by)
-    
-    data_new = df_min %>%
-      left_join(df_max, by = join_by )
-    
-    for(num in numerics){
+  }else{
+
+    data_new = restore_inf_levels(data_new, df_old = df, numerics = numerics)
+
+    if( bin_labels == 'median'){
+      data_new = data_new  %>%
+        summary_as_label(df_old = df, fun = median) 
+    }else if( bin_labels == 'mean'){
+      data_new = summary_as_label(data_new, df_old = df, fun = mean)
+    }else if( bin_labels == 'min_max'){
+      df_min = summary_as_label(data_new, df_old = df, fun = min)
+      df_max = summary_as_label(data_new, df_old = df, fun = max)
       
-      sym_min = as.name( paste0(num, '.x') )
-      sym_max = as.name( paste0(num, '.y') )
+      join_by = names(df_min)[! names(df_min) %in% numerics ]
+      join_by = c(join_by, 'easyalluvialid')
+      join_by = unique(join_by)
+      
+      data_new = df_min %>%
+        left_join(df_max, by = join_by )
+      
+      for(num in numerics){
+        
+        sym_min = as.name( paste0(num, '.x') )
+        sym_max = as.name( paste0(num, '.y') )
+        
+        data_new = data_new %>%
+          arrange( !! sym_min ) %>%
+          mutate( !! as.name( num ) := map2_chr( !! sym_max, !! sym_min, function(x,y) paste(x,'-\n',y) ) ) %>%
+          mutate( !! as.name( num ) := as_factor(!! as.name( num ) ) )
+        
+        NA_min_max = paste(NA_label,'-\n',NA_label)
+        
+        if( NA_min_max %in% levels(data_new[[num]]) ){
+          data_new = data_new %>%
+            mutate( !! as.name( num ) := fct_recode(!! as.name( num )
+                                                    , !! as.name(NA_label) := NA_min_max  ))
+        }
+
+        for( inf_lvl in c('-Inf', 'Inf') ){
+          inf_min_max = paste(inf_lvl, '-\n', inf_lvl)
+          if( inf_min_max %in% levels(data_new[[num]]) ){
+            data_new = data_new %>%
+              mutate( !! as.name( num ) := fct_recode(!! as.name( num )
+                                                      , !! as.name(inf_lvl) := inf_min_max ))
+          }
+        }
+      }
       
       data_new = data_new %>%
-        arrange( !! sym_min ) %>%
-        mutate( !! as.name( num ) := map2_chr( !! sym_max, !! sym_min, function(x,y) paste(x,'-\n',y) ) ) %>%
-        mutate( !! as.name( num ) := as_factor(!! as.name( num ) ) )
+        select( -ends_with('.x'), -ends_with('.y') ) %>%
+        arrange( easyalluvialid )
       
-      NA_min_max = paste(NA_label,'-\n',NA_label)
-      
-      if( NA_min_max %in% levels(data_new[[num]]) ){
-        data_new = data_new %>%
-          mutate( !! as.name( num ) := fct_recode(!! as.name( num )
-                                                  , !! as.name(NA_label) := NA_min_max  ))
-      }
     }
-    
-    data_new = data_new %>%
-      select( -ends_with('.x'), -ends_with('.y') ) %>%
-      arrange( easyalluvialid )
-    
   }
   
   #remove easyalluvialid
